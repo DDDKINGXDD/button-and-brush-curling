@@ -71,6 +71,34 @@ export function chooseAiShot(stones, teamIndex, context) {
   const stonesLeftForMe = context.stonesLeft;
   const curlTowardCentre = (x) => (x <= SHEET.centerX ? 1 : -1);
 
+  // Guards: live stones sitting in front of the house, protecting counters.
+  const guards = stones.filter((stone) => stone.inPlay &&
+    stone.y > SHEET.teeY + SHEET.houseRadius - 6 && stone.y < SHEET.hogLineY &&
+    Math.abs(stone.x - SHEET.centerX) < 110);
+  const theirGuard = guards.find((stone) => stone.team !== teamIndex &&
+    shotRock && Math.abs(stone.x - shotRock.x) < 64);
+
+  // Late in the end, a guard hiding their shot rock has to go: peel it.
+  if (theirGuard && !iHoldShot && stonesLeftForMe <= 2) {
+    return buildShot('takeout', 'Peel the guard', theirGuard.x, theirGuard.y,
+      WEIGHT.takeout, curlTowardCentre(theirGuard.x), difficulty);
+  }
+
+  // Opening without hammer: a corner guard invites a draw behind it later.
+  if (!ranked.length && !context.hasHammer && stonesLeftForMe >= 5 && Math.random() < 0.45) {
+    const side = Math.random() < 0.5 ? -72 : 72;
+    return buildShot('guard', 'Corner guard to open', SHEET.centerX + side,
+      SHEET.teeY + 150, WEIGHT.guard + 6, curlTowardCentre(SHEET.centerX + side), difficulty);
+  }
+
+  // Their shot rock is guarded: freeze tight in front of it instead of
+  // crashing through the guard.
+  if (theirGuard && !iHoldShot && Math.random() < 0.55) {
+    const target = theirs[0].stone;
+    return buildShot('draw', 'Freeze on shot rock', target.x,
+      target.y + 38, WEIGHT.draw - 4, curlTowardCentre(target.x), difficulty);
+  }
+
   // Facing two or more, or their shot rock late in the end: clear it out.
   if (theirs.length && (theyCount >= 2 || (stonesLeftForMe <= 2 && !iHoldShot))) {
     const target = theirs[0].stone;

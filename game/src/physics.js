@@ -101,7 +101,9 @@ export function collideStones(a, b) {
   return closing;
 }
 
-export function stepAllStones(stones, dt, sweptStone) {
+// onCollide(x, y, closingSpeed) is optional presentation hook (particles,
+// sound); the simulation itself is identical with or without it.
+export function stepAllStones(stones, dt, sweptStone, onCollide) {
   let hardestHit = 0;
   const subSteps = 3;
   const slice = dt / subSteps;
@@ -112,7 +114,12 @@ export function stepAllStones(stones, dt, sweptStone) {
     for (let i = 0; i < stones.length; i++) {
       for (let j = i + 1; j < stones.length; j++) {
         if (stones[i].inPlay && stones[j].inPlay) {
-          hardestHit = Math.max(hardestHit, collideStones(stones[i], stones[j]));
+          const closing = collideStones(stones[i], stones[j]);
+          if (closing > 0 && onCollide) {
+            onCollide((stones[i].x + stones[j].x) / 2,
+              (stones[i].y + stones[j].y) / 2, closing);
+          }
+          hardestHit = Math.max(hardestHit, closing);
         }
       }
     }
