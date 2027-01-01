@@ -67,6 +67,60 @@ export function matchWinner(scores, endsPlayed) {
   return scores[0] > scores[1] ? 0 : 1;
 }
 
+// The score as it stands right now, mid-end: who is counting and by how
+// much. This is what the live pill over the house shows after every
+// stone, so nobody has to wait for the end summary to know who is winning.
+export function projectedScore(stones) {
+  const result = scoreEnd(stones);
+  const ranked = houseStonesByCloseness(stones);
+  return {
+    ...result,
+    leader: result.scoringTeam,
+    shotRock: ranked.length ? ranked[0].stone : null,
+    shotDistance: ranked.length ? ranked[0].distance : Infinity,
+  };
+}
+
+// Grade a finished shot for the call-out popup. Pure and deliberately
+// generous early: a counting stone always feels like a win, a take-out
+// that flips the count is the biggest pop on the sheet.
+// context: { before, after } projectedScore snapshots, removedRivals:
+// rival stones knocked out of play, thrownStone, removed: thrown stone
+// was taken off (hog line / out of play).
+export function gradeShot(context) {
+  const { before, after, thrownStone, removedRivals = 0, removed = false } = context;
+  const team = thrownStone.team;
+  if (removed) {
+    return { grade: 'removed', label: 'STONE REMOVED', points: 0 };
+  }
+  const flipped = before.leader !== -1 && before.leader !== team && after.leader === team;
+  const dist = distanceToButton(thrownStone);
+  const counting = after.counted.includes(thrownStone);
+  if (removedRivals > 0 && (flipped || after.leader === team)) {
+    return { grade: 'takeout', label: removedRivals > 1 ? 'DOUBLE TAKE-OUT!' : 'TAKE-OUT!', points: after.points };
+  }
+  if (dist <= 19 && thrownStone.inPlay) {
+    return { grade: 'button', label: 'ON THE BUTTON!', points: after.points };
+  }
+  if (counting && after.points >= 3) {
+    return { grade: 'big', label: `COUNTING ${after.points}!`, points: after.points };
+  }
+  if (counting) {
+    return { grade: 'counting', label: after.points > 1 ? `COUNTING ${after.points}` : 'SHOT ROCK!', points: after.points };
+  }
+  if (removedRivals > 0) {
+    return { grade: 'takeout', label: 'TAKE-OUT!', points: after.points };
+  }
+  if (thrownStone.inPlay && thrownStone.y > SHEET.teeY + SHEET.houseRadius
+    && thrownStone.y < SHEET.hogLineY && Math.abs(thrownStone.x - SHEET.centerX) < 110) {
+    return { grade: 'guard', label: 'GUARD SET', points: 0 };
+  }
+  if (stoneInHouse(thrownStone)) {
+    return { grade: 'house', label: 'IN THE HOUSE', points: 0 };
+  }
+  return { grade: 'miss', label: 'THROUGH THE HOUSE', points: 0 };
+}
+
 export function describeEndResult(endResult, teamNames) {
   if (endResult.blank) return 'Blank end — no score, hammer stays put.';
   const noun = endResult.points === 1 ? 'point' : 'points';

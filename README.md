@@ -6,10 +6,16 @@
 
 A complete curling match in the browser: four ends, six stones a side,
 hammer to the rink that did not score, and sweeping that visibly bends
-the line of a sliding stone. A big Play button, first-throw tutorial
-hints, a follow camera, collision particles with screen shake and
-hit-stop, confetti celebrations and a ghost replay of your last shot
-make the first thirty seconds count.
+the line of a sliding stone. Scoring is live, not end-of-end: a pill
+under the house, numbered badges on the counting stones and a crown on
+shot rock show who is winning after every delivery, and every settled
+stone gets a verdict — SHOT ROCK!, TAKE-OUT!, ON THE BUTTON! The match
+has a difficulty curve (end 1 is a warm-up against a loose rival skip,
+the decider is a fight), a glowing ★ PERFECT release band on the weight
+meter, a pre-aimed first draw, outcome tags on the trajectory preview,
+stone light-trails, an excitable crowd, a hot-streak counter and one
+big thumb button that charges, throws and sweeps — so the first ten
+seconds already feel like a game, not a rulebook.
 
 ![Start screen with the Play button over a house full of stones](screenshots/1-cover.jpg)
 
@@ -25,12 +31,14 @@ then open the printed address in a desktop browser. No build step and
 no network requests: every file the game loads lives under `game/`.
 
 - **Mouse or finger** aims, with a dotted preview of the stone's real
-  curling path. On touch, drag to aim while holding.
-- **Hold mouse, finger or Space** to set weight on the labelled meter
-  (guard / draw / take-out), release to throw.
+  curling path and a tag calling the outcome (IN THE HOUSE / GUARD /
+  TOO LIGHT!). The first draw comes pre-aimed at the pulsing button.
+- **Hold mouse, finger, Space or the big 🎯 button** to set weight on
+  the labelled meter (guard / draw / take-out), release to throw —
+  release inside the glowing ★ PERFECT band for the ding.
 - **A / D** (or the Curl button) chooses in-turn or out-turn curl.
-- While your stone slides, **hold the mouse button, finger or S** and
-  brush just ahead of it: sweeping warms the ice, so the stone runs
+- While your stone slides, **hold anywhere** (mouse, finger, S or the
+  🧹 button) to sweep: sweeping warms the ice, so the stone runs
   farther and straightens, leaving a fading brush trail.
 - **P** pauses, **M** mutes, **H** shows help, **R** (or the Replay
   button) replays the last shot as a ghost. The **Demo end** button
@@ -38,10 +46,11 @@ no network requests: every file the game loads lives under `game/`.
 
 The rival skip reads the house and chooses corner guards, draws,
 freezes, guard peels and take-outs, sweeping its own stones when the
-line needs help. Stones collide with real momentum transfer, hog-line
-and back-line rules are enforced, and only one rink scores per end.
-All sound — throw whoosh, granite clack, brush swish, crowd cheer — is
-synthesised with WebAudio; there are no audio or image assets.
+line needs help — loosely in the warm-up end, sharply by the decider.
+Stones collide with real momentum transfer, hog-line and back-line
+rules are enforced, and only one rink scores per end. All sound —
+throw whoosh, granite clack, brush swish, perfect-weight ding, crowd
+cheer — is synthesised with WebAudio; there are no audio or image assets.
 
 ## Layout
 

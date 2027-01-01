@@ -74,6 +74,32 @@ export const ICE = {
   stopSpeed: 4,
 };
 
+// The sweet spot inside DRAW weight: release here and the stone is
+// travelling at classic draw pace. The meter glows over this band and a
+// release inside it earns a PERFECT WEIGHT call-out, so the first throw
+// of a match already has a target worth chasing.
+export const PERFECT_WEIGHT = { low: 224, high: 244 };
+
+// Difficulty curve across the four ends. End one is a gentle welcome —
+// the rival skip is loose and the player should bank an early lead —
+// then the rival tightens up end by end until the decider is a real
+// fight. Values scale the AI's aim/speed error; 1 is the old club level.
+export const END_DIFFICULTY = [
+  { label: 'WARM-UP', aiErrorScale: 2.3 },
+  { label: 'SETTLING IN', aiErrorScale: 1.45 },
+  { label: 'THE SQUEEZE', aiErrorScale: 1.0 },
+  { label: 'THE DECIDER', aiErrorScale: 0.72 },
+];
+
+export function endDifficulty(endNumber) {
+  const index = Math.max(0, Math.min(END_DIFFICULTY.length - 1, endNumber - 1));
+  return END_DIFFICULTY[index];
+}
+
+export function isPerfectWeight(speed) {
+  return speed >= PERFECT_WEIGHT.low && speed <= PERFECT_WEIGHT.high;
+}
+
 export function weightZoneLabel(speed) {
   for (const zone of WEIGHT.zones) {
     if (speed <= zone.upTo) return zone.label;

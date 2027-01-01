@@ -94,6 +94,36 @@ export function createFx(random = Math.random) {
     }
   }
 
+  // Glowing ribbon left behind a sliding stone, in its team colour.
+  // Spawned every few frames while it runs; fades like a light trail.
+  function trail(x, y, colour) {
+    addParticle({
+      kind: 'trail', x, y, vx: 0, vy: 0,
+      life: 0, maxLife: 0.55, size: 13,
+      colour, rotation: 0, spin: 0, gravity: 0,
+    });
+  }
+
+  // Four-point stars bursting off a stone that stops on the button or
+  // completes a take-out — the "that was the shot" sparkle.
+  function stars(x, y, count = 16) {
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + random() * 0.5;
+      const speed = 60 + random() * 130;
+      addParticle({
+        kind: 'star', x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 40,
+        life: 0, maxLife: 0.6 + random() * 0.5,
+        size: 4 + random() * 5,
+        colour: random() > 0.4 ? '#ffd23f' : '#fff7dd',
+        rotation: random() * Math.PI,
+        spin: (random() - 0.5) * 10,
+        gravity: 120,
+      });
+    }
+  }
+
   // A ring shockwave where a stone stops dead on the button.
   function ring(x, y, colour) {
     addParticle({
@@ -103,8 +133,8 @@ export function createFx(random = Math.random) {
     });
   }
 
-  function popup(text, x, y, colour = '#ffd23f', size = 40) {
-    popups.push({ text, x, y, colour, size, life: 0, maxLife: 1.9 });
+  function popup(text, x, y, colour = '#ffd23f', size = 40, sub = '') {
+    popups.push({ text, x, y, colour, size, sub, life: 0, maxLife: 1.9 });
     if (popups.length > 6) popups.shift();
   }
 
@@ -166,6 +196,26 @@ export function createFx(random = Math.random) {
         ctx.strokeStyle = p.colour;
         ctx.lineWidth = 4 * fade + 0.5;
         ctx.stroke();
+      } else if (p.kind === 'trail') {
+        ctx.globalAlpha = fade * 0.34;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (0.5 + fade * 0.5), 0, Math.PI * 2);
+        ctx.fillStyle = p.colour;
+        ctx.fill();
+      } else if (p.kind === 'star') {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rotation);
+        const r = p.size * (0.4 + fade * 0.6);
+        ctx.beginPath();
+        ctx.moveTo(0, -r);
+        ctx.quadraticCurveTo(0, 0, r, 0);
+        ctx.quadraticCurveTo(0, 0, 0, r);
+        ctx.quadraticCurveTo(0, 0, -r, 0);
+        ctx.quadraticCurveTo(0, 0, 0, -r);
+        ctx.fillStyle = p.colour;
+        ctx.fill();
+        ctx.restore();
       } else if (p.kind === 'confetti') {
         ctx.save();
         ctx.translate(p.x, p.y);
@@ -193,12 +243,19 @@ export function createFx(random = Math.random) {
       ctx.strokeText(p.text, p.x, p.y);
       ctx.fillStyle = p.colour;
       ctx.fillText(p.text, p.x, p.y);
+      if (p.sub) {
+        ctx.font = `800 ${Math.round(p.size * 0.42)}px "Trebuchet MS", "Segoe UI", sans-serif`;
+        ctx.lineWidth = 4;
+        ctx.strokeText(p.sub, p.x, p.y + p.size * 0.72);
+        ctx.fillStyle = '#f4f8ff';
+        ctx.fillText(p.sub, p.x, p.y + p.size * 0.72);
+      }
     }
     ctx.globalAlpha = 1;
   }
 
   return {
-    burst, spray, confetti, ring, popup, update, draw,
+    burst, spray, confetti, ring, popup, trail, stars, update, draw,
     shakeOffset, timeScale,
     get particleCount() { return particles.length; },
     get popupCount() { return popups.length; },

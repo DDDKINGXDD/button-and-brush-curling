@@ -4,17 +4,24 @@
 // follow camera, particles/shake/hit-stop (fx.js) and a ghost replay of
 // the last shot. None of it touches the physics or scoring.
 
-import { MATCH, SHEET, STAGE, TEAMS, WEIGHT, speedForWeightFraction, weightFractionForSpeed } from './config.js';
+import {
+  MATCH, SHEET, STAGE, TEAMS, WEIGHT, endDifficulty, isPerfectWeight,
+  speedForWeightFraction, weightFractionForSpeed,
+} from './config.js';
 import { anyStoneMoving, makeStone, predictTrajectory, releaseStone, stepAllStones, stepStone, stoneOutReason, hogLineViolation, stoneSpeed } from './physics.js';
-import { describeEndResult, hammerAfterEnd, houseStonesByCloseness, scoreEnd, stonesRemaining, throwOrder, distanceToButton } from './score.js';
+import {
+  describeEndResult, gradeShot, hammerAfterEnd, houseStonesByCloseness,
+  projectedScore, scoreEnd, stonesRemaining, throwOrder, distanceToButton,
+} from './score.js';
 import { chooseAiShot } from './ai.js';
 import { createSoundKit } from './audio.js';
 import { createFx } from './fx.js';
 import { aimAngleFromPoint, attachInput } from './input.js';
 import {
-  createIceTexture, drawBrushTrail, drawControlsStrip, drawEndSummary,
-  drawHint, drawPaused, drawReplayTag, drawScoreboard, drawSheet,
-  drawShotPanel, drawStone, drawSweepers, drawTrajectory, drawTurnBanner,
+  createIceTexture, drawBrushTrail, drawControlsStrip, drawCountingBadges,
+  drawEndSummary, drawHint, drawLiveScore, drawPaused, drawReplayTag,
+  drawScoreboard, drawSheet, drawShotPanel, drawStone, drawSweepers,
+  drawTargetPulse, drawTrajectory, drawTurnBanner,
 } from './render.js';
 
 const canvas = document.getElementById('rink');
@@ -68,6 +75,18 @@ const state = {
   recording: null,
   lastShotFrames: null,
   replay: null,
+  // Round-3 presentation state: live projected score, crowd excitement,
+  // the player's hot streak and the before-shot snapshot used to grade
+  // each delivery when the stones settle.
+  projected: null,
+  livePulse: 0,
+  excitement: 0,
+  streak: 0,
+  beforeShot: null,
+  rivalsInPlayBefore: 0,
+  stoneTrailTimer: 0,
+  throwHeld: false,
+  lastGrade: null,
 };
 window.buttonAndBrush = state;
 
@@ -87,6 +106,26 @@ function suggestionForPlayer() {
   if (!ranked.length) return 'Draw to the button.';
   if (ranked[0].stone.team === 0) return 'You hold shot rock — guard it or draw a second.';
   return 'Rivals hold shot rock — take it out or draw around it.';
+}
+
+// Recompute who is counting right now. Called every frame while stones
+// move so the pill over the house flips the instant a stone slides past
+// shot rock; a change pops the pill and lifts the crowd.
+function refreshProjected(popOnChange = true) {
+  const next = projectedScore(state.stones);
+  const prev = state.projected;
+  state.projected = next;
+  if (popOnChange && prev
+    && (prev.leader !== next.leader || prev.points !== next.points)
+    && state.phase !== 'title') {
+    state.livePulse = 1;
+    if (!next.blank) state.excitement = Math.min(1, state.excitement + 0.35);
+  }
+  return next;
+}
+
+function bumpExcitement(amount) {
+  state.excitement = Math.min(1, state.excitement + amount);
 }
 
 function showBanner(text, team) {
@@ -114,7 +153,12 @@ function beginEnd() {
   state.order = throwOrder(state.hammer);
   state.thrown = 0;
   state.nextHammer = -1;
+  refreshProjected(false);
   beginTurn();
+  if (state.end > 1 || state.endScores.length) {
+    state.message = `End ${state.end} — ${endDifficulty(state.end).label.toLowerCase()}. `
+      + (isAiTurn() ? 'Rivals to throw.' : 'Your throw.');
+  }
 }
 
 function beginTurn() {
@@ -130,6 +174,7 @@ function beginTurn() {
       difficulty: state.demo ? 'pro' : state.difficulty,
       stonesLeft: state.stonesLeft[state.currentTeam],
       hasHammer: state.hammer === state.currentTeam,
+      end: state.end,
     });
     state.aimAngle = state.aiShot.angle;
     state.curl = state.aiShot.curl;
@@ -140,13 +185,21 @@ function beginTurn() {
       ? `${TEAMS[state.currentTeam].name} to throw — ${state.aiShot.label.toLowerCase()}.`
       : `Rivals are lining up: ${state.aiShot.label.toLowerCase()}.`;
     state.phase = 'aiAim';
-    state.aiTimer = 1.15;
+    state.aiTimer = 0.85;
     showBanner(state.demo ? `${TEAMS[state.currentTeam].name} THROW` : 'RIVALS THROW', state.currentTeam);
   } else {
     state.aiShot = null;
     state.curl = 1;
     syncCurlButton();
-    state.aimAngle = -0.05;
+    // Pre-aim at the sensible target — the button on an empty house,
+    // shot rock when the rivals are counting — with the curl offset
+    // baked in, so the very first thing a player sees is a dotted line
+    // that already threatens the button. Moving the pointer takes over.
+    const ranked = houseStonesByCloseness(state.stones);
+    const target = ranked.length && ranked[0].stone.team === 1
+      ? ranked[0].stone
+      : { x: SHEET.centerX, y: SHEET.teeY };
+    state.aimAngle = Math.atan2(target.x - SHEET.centerX, SHEET.hackY - target.y) - 0.095;
     state.shotLabel = suggestionForPlayer();
     state.message = state.hammer === 0 && state.thrown === state.order.length - 1
       ? 'Last stone, hammer in hand. Make it count.'
@@ -167,6 +220,9 @@ function snapshotFrame() {
 }
 
 function throwStone(angle, speed, curl) {
+  state.beforeShot = projectedScore(state.stones);
+  state.rivalsInPlayBefore = state.stones.filter(
+    (s) => s.inPlay && s.team !== state.currentTeam).length;
   const stone = makeStone(state.currentTeam, SHEET.centerX, SHEET.hackY);
   releaseStone(stone, angle, speed, curl);
   state.stones.push(stone);
@@ -179,22 +235,65 @@ function throwStone(angle, speed, curl) {
     : 'Stone away — brush ahead of it to sweep.';
   dismissHint('charge');
   if (!isAiTurn()) {
-    showHint('sweep', 'Hold + brush ahead of the stone to sweep!', SHEET.centerX, SHEET.hogLineY - 70);
+    showHint('sweep', 'Hold anywhere to sweep it farther!', SHEET.centerX, SHEET.hogLineY + 58);
   }
   sound.ensureStarted();
   sound.whoosh();
   sound.release();
+  // Perfect-weight release: reward it now, while the stone is still
+  // leaving the hack, not ten seconds later when it stops.
+  if (!isAiTurn() && isPerfectWeight(speed)) {
+    fx.popup('★ PERFECT WEIGHT!', SHEET.centerX, SHEET.hackY - 74, '#ffd23f', 34);
+    fx.stars(SHEET.centerX, SHEET.hackY - 10, 14);
+    fx.ring(SHEET.centerX, SHEET.hackY, '#ffd23f');
+    sound.perfect();
+    bumpExcitement(0.3);
+  }
 }
 
-function celebrateButtonStone(stone) {
-  const dist = distanceToButton(stone);
-  if (!stone.inPlay || dist > 30) return;
-  const team = TEAMS[stone.team];
-  fx.ring(SHEET.centerX, SHEET.teeY, team.handle);
-  fx.confetti(SHEET.centerX, SHEET.teeY - 10, dist < 19 ? 110 : 60);
-  fx.popup(dist < 19 ? 'ON THE BUTTON!' : 'SHOT ROCK!', SHEET.centerX, SHEET.teeY - 86,
-    team.handle, dist < 19 ? 40 : 32);
-  sound.cheer(dist < 19);
+// Every settled stone gets a verdict popup, sized by how much it
+// mattered, with the live count as the sub-line. This is the feedback
+// loop that makes each throw feel scored, not just the end.
+function celebrateShot(thrownStone, grade, after, removedReason) {
+  const team = TEAMS[thrownStone.team];
+  const sub = after.blank ? 'house empty'
+    : `${TEAMS[after.leader].name} counting +${after.points}`;
+  const big = ['button', 'takeout', 'big'].includes(grade.grade);
+  const good = big || grade.grade === 'counting';
+  fx.popup(grade.label, SHEET.centerX, SHEET.teeY - 92,
+    grade.grade === 'removed' || grade.grade === 'miss' ? '#e8eef4' : team.handle,
+    big ? 44 : good ? 36 : 28, sub);
+  if (grade.grade === 'button') {
+    fx.ring(SHEET.centerX, SHEET.teeY, team.handle);
+    fx.confetti(SHEET.centerX, SHEET.teeY - 10, 110);
+    fx.stars(thrownStone.x, thrownStone.y, 22);
+    sound.cheer(true);
+    bumpExcitement(0.8);
+  } else if (grade.grade === 'takeout' || grade.grade === 'big') {
+    fx.confetti(SHEET.centerX, SHEET.teeY - 10, 70);
+    fx.stars(thrownStone.x, thrownStone.y, 16);
+    sound.sting();
+    sound.cheer(false);
+    bumpExcitement(0.65);
+  } else if (grade.grade === 'counting') {
+    fx.ring(thrownStone.x, thrownStone.y, team.handle);
+    fx.stars(thrownStone.x, thrownStone.y, 10);
+    sound.chime(after.points);
+    bumpExcitement(0.4);
+  } else if (removedReason) {
+    bumpExcitement(0.1);
+  }
+  // Hot streak: consecutive counting deliveries by the player.
+  if (!state.demo && thrownStone.team === 0) {
+    if (good) {
+      state.streak++;
+      if (state.streak >= 2) {
+        fx.popup(`🔥 ON FIRE x${state.streak}`, SHEET.centerX, SHEET.teeY - 150, '#ff9a3d', 30);
+      }
+    } else if (grade.grade === 'miss' || grade.grade === 'removed') {
+      state.streak = 0;
+    }
+  }
 }
 
 function finishShot() {
@@ -209,17 +308,34 @@ function finishShot() {
   state.recording = null;
   const thrownStone = state.activeStone;
   const removed = [];
+  let thrownRemoved = false;
   for (const stone of state.stones) {
     if (!stone.inPlay) continue;
     if (stoneOutReason(stone)) {
       stone.inPlay = false;
       removed.push('out of play');
+      if (stone === thrownStone) thrownRemoved = true;
     } else if (hogLineViolation(stone)) {
       stone.inPlay = false;
       removed.push('hog-line violation — stone removed');
+      if (stone === thrownStone) thrownRemoved = true;
     }
   }
-  if (thrownStone) celebrateButtonStone(thrownStone);
+  const after = refreshProjected();
+  if (thrownStone && state.beforeShot) {
+    const rivalsNow = state.stones.filter(
+      (s) => s.inPlay && s.team !== thrownStone.team).length;
+    const grade = gradeShot({
+      before: state.beforeShot,
+      after,
+      thrownStone,
+      removedRivals: Math.max(0, state.rivalsInPlayBefore - rivalsNow),
+      removed: thrownRemoved,
+    });
+    celebrateShot(thrownStone, grade, after, removed[0]);
+    state.lastGrade = grade;
+  }
+  state.beforeShot = null;
   dismissHint('sweep');
   state.thrown++;
   refreshStonesLeft();
@@ -243,9 +359,12 @@ function finishEnd() {
   state.message = state.endSummaryText;
   if (result.points > 0) {
     const team = TEAMS[result.scoringTeam];
-    fx.popup(`+${result.points}`, SHEET.centerX, SHEET.teeY - 70, team.handle, 64);
+    fx.popup(`+${result.points}`, SHEET.centerX, SHEET.teeY - 70, team.handle, 68,
+      `${team.name} take end ${state.end}`);
     fx.confetti(SHEET.centerX, SHEET.teeY, 50 + result.points * 35);
+    fx.stars(SHEET.centerX, SHEET.teeY, 20);
     sound.cheer(result.points >= 3);
+    bumpExcitement(0.9);
   }
   const matchDone = state.end >= MATCH.ends && state.scores[0] !== state.scores[1];
   if (matchDone) {
@@ -286,6 +405,9 @@ export function startMatch(demo) {
   state.winner = -1;
   state.paused = false;
   state.replay = null;
+  state.streak = 0;
+  state.excitement = 0.25;
+  state.livePulse = 0;
   state.lastShotFrames = null;
   document.getElementById('replay-button').disabled = true;
   document.getElementById('win-overlay').classList.add('hidden');
@@ -294,7 +416,7 @@ export function startMatch(demo) {
   beginEnd();
   state.message = demo
     ? 'Demo end: both rinks played by the AI skip.'
-    : 'You throw first — draw to the button. Rivals hold the hammer.';
+    : 'End 1 is the warm-up — rivals are loose. Draw to the button and bank an early lead!';
 }
 
 // Decorative stones behind the start overlay, so the first thing a judge
@@ -315,6 +437,7 @@ function stageTitleScene() {
   state.hammer = 1;
   state.message = 'Welcome to the rink.';
   state.shotLabel = 'Draw to the button.';
+  refreshProjected(false);
 }
 
 // Would this stone, left alone, finish short of where the skip wants it?
@@ -345,9 +468,12 @@ function updateCamera(dt) {
   const stone = state.activeStone;
   if ((state.phase === 'sliding' || state.phase === 'settling') && stone) {
     const progress = Math.max(0, Math.min(1, (SHEET.hackY - stone.y) / (SHEET.hackY - SHEET.teeY)));
-    targetScale = 1 + 0.13 * Math.sin(progress * Math.PI * 0.85);
-    targetX = STAGE.width / 2 + (stone.x - SHEET.centerX) * 0.35;
-    targetY = STAGE.height / 2 + (stone.y - 380) * 0.22;
+    // Punch in harder as the stone reaches the house, and drift the
+    // frame toward the button for the money moment.
+    targetScale = 1 + 0.2 * Math.sin(progress * Math.PI * 0.82);
+    const housePull = Math.max(0, progress - 0.55) / 0.45;
+    targetX = STAGE.width / 2 + (stone.x - SHEET.centerX) * 0.35 * (1 - housePull * 0.6);
+    targetY = STAGE.height / 2 + (stone.y - 380) * 0.22 - housePull * 46;
   }
   const ease = 1 - Math.exp(-dt * 3.2);
   cam.scale += (targetScale - cam.scale) * ease;
@@ -376,15 +502,20 @@ function updateSweeping(dt, input) {
     sweeping = inSweepZone && (shortfall > 14 || (state.aiShot?.kind === 'takeout' && stone.y > SHEET.teeY + 120));
     state.sweepIntensity = sweeping ? 0.85 : 0;
   } else {
-    const wantsSweep = input.pointerDown || input.keyHeld('s');
+    // Hold anywhere to sweep — on a phone there is no time to hunt for
+    // the brush spot while the stone is running. Pointer x still steers
+    // the brush laterally when the player does brush near the stone.
+    const wantsSweep = input.pointerDown || input.keyHeld('s') || state.throwHeld;
     const pointer = screenToWorld(input.pointer);
-    const nearStone = Math.hypot(pointer.x - stone.x, pointer.y - (stone.y - 30)) < 170;
-    if (wantsSweep && nearStone) {
-      brushX = Math.max(SHEET.centerX - SHEET.halfWidth + 24,
-        Math.min(SHEET.centerX + SHEET.halfWidth - 24, pointer.x));
-      brushY = Math.min(stone.y - 18, Math.max(stone.y - 78, pointer.y));
-      state.sweepIntensity = Math.min(1, 0.45 + input.pointerSpeed / 26);
-      sweeping = state.sweepIntensity > 0.3;
+    if (wantsSweep) {
+      const nearStone = Math.hypot(pointer.x - stone.x, pointer.y - (stone.y - 30)) < 220;
+      brushX = nearStone
+        ? Math.max(SHEET.centerX - SHEET.halfWidth + 24,
+          Math.min(SHEET.centerX + SHEET.halfWidth - 24, pointer.x))
+        : stone.x;
+      brushY = stone.y - 36;
+      state.sweepIntensity = Math.min(1, 0.55 + input.pointerSpeed / 26);
+      sweeping = true;
     }
   }
 
@@ -412,6 +543,8 @@ function updateSweeping(dt, input) {
 function update(dt, input) {
   state.time += dt;
   state.clackCooldown = Math.max(0, state.clackCooldown - dt);
+  state.excitement = Math.max(0, state.excitement - dt * 0.16);
+  state.livePulse = Math.max(0, (state.livePulse || 0) - dt * 2.2);
   for (const mark of state.brushTrail) mark.age += dt;
   state.brushTrail = state.brushTrail.filter((mark) => mark.age < 3.4);
   if (state.banner) {
@@ -438,7 +571,10 @@ function update(dt, input) {
   }
 
   if (state.phase === 'charging') {
-    state.chargeFraction += state.chargeDirection * dt * 0.5;
+    // The meter runs a touch faster each end: warm-up timing is forgiving,
+    // the decider asks for a steadier hand.
+    const chargeRate = 0.4 + (Math.min(4, state.end) - 1) * 0.04;
+    state.chargeFraction += state.chargeDirection * dt * chargeRate;
     if (state.chargeFraction >= 1) {
       state.chargeFraction = 1;
       state.chargeDirection = -1;
@@ -464,6 +600,7 @@ function update(dt, input) {
     if (hardestHit > 28 && state.clackCooldown <= 0) {
       sound.clack(hardestHit);
       state.clackCooldown = 0.12;
+      bumpExcitement(Math.min(0.5, hardestHit / 320));
       if (hardestHit > 90) state.message = 'Take-out! Granite on granite.';
     }
     const active = state.activeStone;
@@ -474,6 +611,18 @@ function update(dt, input) {
         fx.spray(active.x, active.y + 10, active.vx, active.vy);
       }
     }
+    // Team-coloured light trail behind every running stone.
+    state.stoneTrailTimer -= dt;
+    if (state.stoneTrailTimer <= 0) {
+      state.stoneTrailTimer = 0.035;
+      for (const stone of state.stones) {
+        if (stone.inPlay && stone.moving && stoneSpeed(stone) > 55) {
+          fx.trail(stone.x, stone.y, TEAMS[stone.team].handle);
+        }
+      }
+    }
+    // Live count flips mid-slide as stones pass each other.
+    refreshProjected();
     sound.setRumble(active && active.moving ? Math.min(0.42, stoneSpeed(active) / 700) : 0);
     for (const stone of state.stones) {
       if (stone.inPlay && stoneOutReason(stone) && stone !== active) stone.inPlay = false;
@@ -505,8 +654,11 @@ function draw() {
   ctx.translate(STAGE.width / 2 + shake.x, STAGE.height / 2 + shake.y);
   ctx.scale(cam.scale, cam.scale);
   ctx.translate(-cam.x, -cam.y);
-  drawSheet(ctx, iceTexture, state.time);
+  drawSheet(ctx, iceTexture, state.time, state.excitement);
   drawBrushTrail(ctx, state.brushTrail);
+  if ((state.phase === 'aiming' || state.phase === 'charging') && !isAiTurn()) {
+    drawTargetPulse(ctx, state.time);
+  }
   const flight = currentTrajectory();
   if (flight && !state.replay) {
     drawTrajectory(ctx, flight, TEAMS[state.currentTeam].handle, state.time);
@@ -530,10 +682,16 @@ function draw() {
     for (const stone of state.stones) {
       if (stone.inPlay) drawStone(ctx, stone, countedSet.has(stone), state.time);
     }
+    // Numbered badges on whoever is counting right now (live, mid-end).
+    const liveCounted = state.phase === 'endSummary' || state.phase === 'matchOver'
+      ? state.counted
+      : (state.projected ? state.projected.counted : []);
+    if (state.phase !== 'title') drawCountingBadges(ctx, liveCounted, state.time);
   }
   drawSweepers(ctx, state.sweep);
   fx.draw(ctx);
   ctx.restore();
+  drawLiveScore(ctx, state);
   drawScoreboard(ctx, state);
   drawShotPanel(ctx, state);
   drawControlsStrip(ctx, state);
@@ -573,6 +731,23 @@ function showWinOverlay() {
   document.getElementById('win-overlay').classList.remove('hidden');
 }
 
+// Shared by mouse, Space and the big touch button: start the weight
+// meter low and let it climb through guard, perfect, draw, take-out.
+function beginCharge() {
+  dismissHint('aim');
+  state.phase = 'charging';
+  state.chargeFraction = 0.08;
+  state.chargeDirection = 1;
+  state.currentSpeed = speedForWeightFraction(state.chargeFraction);
+  showHint('charge', 'Release in the ★ PERFECT band!', SHEET.centerX, SHEET.hackY - 92);
+}
+
+function releaseCharge() {
+  if (state.phase === 'charging' && !isAiTurn()) {
+    throwStone(state.aimAngle, state.currentSpeed, state.curl);
+  }
+}
+
 const input = attachInput(canvas, {
   onAim(angle, pointer) {
     if (state.phase === 'aiming' || state.phase === 'charging') {
@@ -587,20 +762,17 @@ const input = attachInput(canvas, {
       return;
     }
     if (state.phase === 'aiming' && !isAiTurn()) {
-      dismissHint('aim');
-      state.phase = 'charging';
-      state.chargeFraction = 0;
-      state.chargeDirection = 1;
-      state.aimAngle = aimAngleFromPoint(screenToWorld(pointer));
-      showHint('charge', 'Release in the green DRAW zone!', SHEET.centerX, SHEET.hackY - 92);
+      // A press up the sheet aims; a press down by the hack just charges
+      // and keeps the pre-aimed line (important on touch).
+      const world = screenToWorld(pointer);
+      if (world.y < SHEET.hackY - 90) state.aimAngle = aimAngleFromPoint(world);
+      beginCharge();
     } else if (state.phase === 'endSummary') {
       advanceAfterSummary();
     }
   },
   onRelease() {
-    if (state.phase === 'charging' && !isAiTurn()) {
-      throwStone(state.aimAngle, state.currentSpeed, state.curl);
-    }
+    releaseCharge();
   },
   onKeyDown(key, event) {
     sound.ensureStarted();
@@ -628,11 +800,7 @@ const input = attachInput(canvas, {
     } else if (key === ' ') {
       event.preventDefault();
       if (state.phase === 'aiming' && !isAiTurn()) {
-        dismissHint('aim');
-        state.phase = 'charging';
-        state.chargeFraction = 0;
-        state.chargeDirection = 1;
-        showHint('charge', 'Release in the green DRAW zone!', SHEET.centerX, SHEET.hackY - 92);
+        beginCharge();
       } else if (state.phase === 'endSummary') {
         advanceAfterSummary();
       }
@@ -651,8 +819,8 @@ const input = attachInput(canvas, {
     }
   },
   onKeyUp(key) {
-    if (key === ' ' && state.phase === 'charging' && !isAiTurn()) {
-      throwStone(state.aimAngle, state.currentSpeed, state.curl);
+    if (key === ' ') {
+      releaseCharge();
     }
   },
 });
@@ -709,6 +877,40 @@ wireButton('help-close', () => {
   document.getElementById('help').classList.add('hidden');
 });
 
+// The big thumb button: hold to charge, release to throw, hold again
+// while the stone runs to sweep. One control for the whole delivery,
+// so a phone player never has to hunt for the brush spot.
+const throwButton = document.getElementById('throw-button');
+throwButton.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  throwButton.setPointerCapture(event.pointerId);
+  sound.ensureStarted();
+  if (state.paused || state.phase === 'title' || state.phase === 'matchOver') return;
+  if (state.phase === 'aiming' && !isAiTurn()) beginCharge();
+  else if (state.phase === 'sliding' && !isAiTurn()) state.throwHeld = true;
+  else if (state.phase === 'endSummary') advanceAfterSummary();
+});
+const throwButtonRelease = (event) => {
+  event.preventDefault();
+  state.throwHeld = false;
+  releaseCharge();
+};
+throwButton.addEventListener('pointerup', throwButtonRelease);
+throwButton.addEventListener('pointercancel', throwButtonRelease);
+
+function syncThrowButton() {
+  let label = '';
+  if (state.phase === 'aiming' && !isAiTurn()) label = '🎯 HOLD TO CHARGE';
+  else if (state.phase === 'charging') {
+    label = isPerfectWeight(state.currentSpeed) ? '★ RELEASE NOW!' : '…charging…';
+  } else if (state.phase === 'sliding' && !isAiTurn()) label = '🧹 HOLD TO SWEEP';
+  else if (state.phase === 'endSummary') label = 'NEXT END ▶';
+  throwButton.classList.toggle('hidden', !label);
+  throwButton.classList.toggle('perfect', label.startsWith('★'));
+  if (label && throwButton.textContent !== label) throwButton.textContent = label;
+}
+
 let lastFrame = performance.now();
 function frame(now) {
   const rawDt = Math.min(0.033, (now - lastFrame) / 1000);
@@ -719,6 +921,7 @@ function frame(now) {
     update(rawDt * state.speedMultiplier * scale, input);
   }
   draw();
+  syncThrowButton();
   requestAnimationFrame(frame);
 }
 

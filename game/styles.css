@@ -87,6 +87,83 @@ body {
   color: #fff7f2;
 }
 
+/* ---- Big thumb button: charge / throw / sweep in one control ---- */
+
+#throw-button {
+  position: absolute;
+  left: 50%;
+  bottom: 1.1%;
+  transform: translateX(-50%);
+  z-index: 6;
+  font: inherit;
+  font-size: clamp(17px, 3.1vh, 25px);
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  color: #10233b;
+  background: linear-gradient(#ffe9a8, #f2a81d);
+  border: 3px solid rgba(16, 35, 59, 0.6);
+  border-radius: 999px;
+  padding: 0.42em 1.5em;
+  min-height: 2.3em;
+  min-width: 11em;
+  cursor: pointer;
+  box-shadow: 0 8px 26px rgba(242, 168, 29, 0.45), 0 3px 0 #b97a0e;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#throw-button.hidden {
+  display: none;
+}
+
+#throw-button:active {
+  transform: translateX(-50%) translateY(2px) scale(0.98);
+  box-shadow: 0 4px 16px rgba(242, 168, 29, 0.45), 0 1px 0 #b97a0e;
+}
+
+/* The meter is in the perfect band: the button itself shouts. */
+#throw-button.perfect {
+  background: linear-gradient(#ffffff, #ffd23f);
+  animation: perfect-pulse 0.32s ease-in-out infinite alternate;
+}
+
+@keyframes perfect-pulse {
+  from { transform: translateX(-50%) scale(1); }
+  to { transform: translateX(-50%) scale(1.07); }
+}
+
+#rotate-hint {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: 104%;
+  transform: translateX(-50%);
+  margin: 0;
+  white-space: nowrap;
+  color: #a9c2dd;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+@media (orientation: portrait) {
+  #rotate-hint {
+    display: block;
+  }
+}
+
+/* Fatter targets for fingers. */
+@media (pointer: coarse) {
+  #toolbar button {
+    min-height: 2.6em;
+    padding: 0.4em 1em;
+  }
+  #throw-button {
+    min-height: 2.6em;
+    min-width: 12em;
+  }
+}
+
 /* ---- Start / win overlays ---- */
 
 #start-overlay,

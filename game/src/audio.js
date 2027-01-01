@@ -174,6 +174,44 @@ export function createSoundKit() {
     }
   }
 
+  // Bright two-note ding for a perfect-weight release: instant reward
+  // before the stone has even crossed the hog line.
+  function perfect() {
+    if (!ensureStarted()) return;
+    for (const [freq, at] of [[1318.5, 0], [1760, 0.09]]) {
+      const start = context.currentTime + at;
+      const osc = context.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const gain = context.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.2, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.5);
+      osc.connect(gain).connect(master);
+      osc.start(start);
+      osc.stop(start + 0.55);
+    }
+  }
+
+  // Rising sting when a shot flips who is counting.
+  function sting() {
+    if (!ensureStarted()) return;
+    const notes = [392, 523.25, 659.25, 783.99];
+    notes.forEach((freq, i) => {
+      const at = context.currentTime + i * 0.07;
+      const osc = context.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = freq;
+      const gain = context.createGain();
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.18, at + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.4);
+      osc.connect(gain).connect(master);
+      osc.start(at);
+      osc.stop(at + 0.45);
+    });
+  }
+
   function toggleMute() {
     muted = !muted;
     if (master) master.gain.value = muted ? 0 : 0.9;
@@ -190,6 +228,8 @@ export function createSoundKit() {
     click,
     cheer,
     chime,
+    perfect,
+    sting,
     toggleMute,
     get muted() { return muted; },
   };

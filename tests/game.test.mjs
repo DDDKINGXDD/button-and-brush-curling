@@ -3,10 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { SHEET, WEIGHT } from '../game/src/config.js';
+import { PERFECT_WEIGHT, SHEET, WEIGHT, endDifficulty, isPerfectWeight } from '../game/src/config.js';
 import { makeStone, releaseStone, stepAllStones, predictTrajectory } from '../game/src/physics.js';
-import { scoreEnd, hammerAfterEnd, throwOrder } from '../game/src/score.js';
-import { chooseAiShot } from '../game/src/ai.js';
+import { scoreEnd, hammerAfterEnd, throwOrder, projectedScore, gradeShot } from '../game/src/score.js';
+import { chooseAiShot, aiErrorScale } from '../game/src/ai.js';
 import { createFx, burstSizeForImpact, shakeForImpact, hitStopForImpact } from '../game/src/fx.js';
 
 function stoneAt(team, dx, dy) {
@@ -107,4 +107,82 @@ test('hit-stop slows time briefly then recovers', () => {
   let scale = 0;
   for (let i = 0; i < 30; i++) scale = fx.timeScale(1 / 60);
   assert.equal(scale, 1);
+});
+
+test('projected score names the live leader mid-end', () => {
+  assert.equal(projectedScore([]).blank, true);
+  const live = projectedScore([stoneAt(0, 12, 0), stoneAt(0, -40, 10), stoneAt(1, 70, 0)]);
+  assert.equal(live.leader, 0);
+  assert.equal(live.points, 2);
+  assert.equal(live.counted.length, 2);
+  assert.ok(live.shotDistance < 20);
+});
+
+test('shot grading: button, counting, take-out flip, guard, removed', () => {
+  const empty = projectedScore([]);
+  const onButton = stoneAt(0, 4, -3);
+  assert.equal(gradeShot({
+    before: empty, after: projectedScore([onButton]), thrownStone: onButton,
+  }).grade, 'button');
+
+  const counting = stoneAt(0, 45, 20);
+  const grade = gradeShot({
+    before: empty, after: projectedScore([counting]), thrownStone: counting,
+  });
+  assert.equal(grade.grade, 'counting');
+  assert.match(grade.label, /SHOT ROCK/);
+
+  // Rival was counting, thrown stone knocks theirs out and stays counting.
+  const rival = stoneAt(1, 10, 0);
+  const before = projectedScore([rival]);
+  rival.inPlay = false;
+  const hitter = stoneAt(0, 30, 30);
+  assert.equal(gradeShot({
+    before, after: projectedScore([rival, hitter]),
+    thrownStone: hitter, removedRivals: 1,
+  }).grade, 'takeout');
+
+  const guard = stoneAt(0, 0, 165);
+  assert.equal(gradeShot({
+    before: empty, after: projectedScore([guard]), thrownStone: guard,
+  }).grade, 'guard');
+
+  const hogged = stoneAt(0, 0, 300);
+  hogged.inPlay = false;
+  assert.equal(gradeShot({
+    before: empty, after: projectedScore([hogged]),
+    thrownStone: hogged, removed: true,
+  }).grade, 'removed');
+});
+
+test('difficulty curve: rival sharpens every end, pro stays sharper', () => {
+  const club = [1, 2, 3, 4].map((end) => aiErrorScale('club', end));
+  for (let i = 1; i < club.length; i++) assert.ok(club[i] < club[i - 1], club.join(','));
+  assert.ok(club[0] > 2, 'end one is a warm-up');
+  assert.ok(club[3] < 1, 'decider is sharper than old club level');
+  for (let end = 1; end <= 4; end++) {
+    assert.ok(aiErrorScale('pro', end) < aiErrorScale('club', end));
+  }
+  assert.equal(endDifficulty(1).label, 'WARM-UP');
+  assert.equal(endDifficulty(99).label, 'THE DECIDER');
+});
+
+test('perfect weight band sits inside draw weight', () => {
+  assert.ok(isPerfectWeight(WEIGHT.draw));
+  assert.ok(!isPerfectWeight(WEIGHT.guard));
+  assert.ok(!isPerfectWeight(WEIGHT.takeout));
+  assert.ok(PERFECT_WEIGHT.low > WEIGHT.zones[0].upTo);
+  assert.ok(PERFECT_WEIGHT.high <= WEIGHT.zones[1].upTo);
+});
+
+test('fx trail and stars spawn and age out', () => {
+  const fx = createFx(() => 0.5);
+  fx.trail(640, 400, '#f2a81d');
+  fx.stars(640, 196, 12);
+  fx.popup('SHOT ROCK!', 640, 104, '#f2a81d', 36, 'YOU counting +1');
+  assert.equal(fx.particleCount, 13);
+  assert.equal(fx.popupCount, 1);
+  for (let i = 0; i < 240; i++) fx.update(1 / 60);
+  assert.equal(fx.particleCount, 0);
+  assert.equal(fx.popupCount, 0);
 });

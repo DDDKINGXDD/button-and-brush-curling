@@ -1,7 +1,10 @@
 // All drawing: the pebbled sheet, house, stones, sweepers, brush trails,
 // scoreboard and weight meter. Canvas only, no image assets.
 
-import { SHEET, STAGE, STONE_RADIUS, TEAMS, WEIGHT, weightFractionForSpeed, weightZoneLabel } from './config.js';
+import {
+  PERFECT_WEIGHT, SHEET, STAGE, STONE_RADIUS, TEAMS, WEIGHT,
+  endDifficulty, isPerfectWeight, weightFractionForSpeed, weightZoneLabel,
+} from './config.js';
 
 const INK = '#10233b';
 const PANEL_EDGE = 'rgba(148, 197, 255, 0.35)';
@@ -172,9 +175,11 @@ const CROWD = (() => {
   return dots;
 })();
 
-function drawCrowd(ctx, time) {
+function drawCrowd(ctx, time, excitement = 0) {
   for (const dot of CROWD) {
-    const bob = Math.sin(time * 2.2 + dot.phase) * 1.6;
+    // A big shot gets the whole arena bouncing; calm ice, gentle bob.
+    const bob = Math.sin(time * (2.2 + excitement * 5) + dot.phase)
+      * (1.6 + excitement * 4.5);
     ctx.beginPath();
     ctx.arc(dot.x, dot.y + bob, dot.r, 0, Math.PI * 2);
     ctx.fillStyle = dot.colour;
@@ -244,7 +249,7 @@ const SPARKLES = (() => {
   return points;
 })();
 
-export function drawSheet(ctx, iceTexture, time = 0) {
+export function drawSheet(ctx, iceTexture, time = 0, excitement = 0) {
   // Rink surround: dark boards and a walkway with character.
   const surround = ctx.createLinearGradient(0, 0, STAGE.width, STAGE.height);
   surround.addColorStop(0, '#16283f');
@@ -254,7 +259,7 @@ export function drawSheet(ctx, iceTexture, time = 0) {
   ctx.fillRect(0, 0, STAGE.width, STAGE.height);
   ctx.fillStyle = 'rgba(255,255,255,0.04)';
   for (let x = 0; x < STAGE.width; x += 64) ctx.fillRect(x, 0, 2, STAGE.height);
-  drawCrowd(ctx, time);
+  drawCrowd(ctx, time, excitement);
   drawBunting(ctx, time);
 
   const left = SHEET.centerX - SHEET.halfWidth;
@@ -276,6 +281,18 @@ export function drawSheet(ctx, iceTexture, time = 0) {
   ctx.fillRect(left, SHEET.teeY + SHEET.houseRadius, width,
     SHEET.hogLineY - (SHEET.teeY + SHEET.houseRadius));
   drawHouse(ctx);
+  // The house breathes: a soft halo that swells when the crowd is up,
+  // so the target always reads as the place where points live.
+  const halo = 0.10 + excitement * 0.22 + Math.sin(time * 2.4) * 0.03;
+  const haloGrad = ctx.createRadialGradient(
+    SHEET.centerX, SHEET.teeY, SHEET.houseRadius * 0.7,
+    SHEET.centerX, SHEET.teeY, SHEET.houseRadius * 1.45);
+  haloGrad.addColorStop(0, `rgba(255,210,63,${halo})`);
+  haloGrad.addColorStop(1, 'rgba(255,210,63,0)');
+  ctx.beginPath();
+  ctx.arc(SHEET.centerX, SHEET.teeY, SHEET.houseRadius * 1.45, 0, Math.PI * 2);
+  ctx.fillStyle = haloGrad;
+  ctx.fill();
   // Lines
   ctx.strokeStyle = 'rgba(47,111,180,0.65)';
   ctx.lineWidth = 3;
@@ -517,13 +534,151 @@ export function drawTrajectory(ctx, flight, colour, time = 0) {
     ctx.lineWidth = 1;
     ctx.stroke();
   });
+  // Ghost of where the stone comes to rest, colour-coded by outcome so
+  // weight mistakes are visible before the throw, not after it.
+  const restDist = Math.hypot(flight.restX - SHEET.centerX, flight.restY - SHEET.teeY);
+  let outcome;
+  let outcomeColour;
+  if (flight.restY > SHEET.hogLineY) {
+    outcome = 'TOO LIGHT!';
+    outcomeColour = '#e4572e';
+  } else if (restDist <= SHEET.houseRadius + STONE_RADIUS) {
+    outcome = restDist <= 30 ? 'ON THE BUTTON!' : 'IN THE HOUSE';
+    outcomeColour = '#57b64f';
+  } else if (flight.restY < SHEET.backLineY) {
+    outcome = 'THROUGH!';
+    outcomeColour = '#e4572e';
+  } else {
+    outcome = 'GUARD';
+    outcomeColour = '#57b6a9';
+  }
+  ctx.save();
+  ctx.globalAlpha = 0.45;
   ctx.beginPath();
   ctx.arc(flight.restX, flight.restY, STONE_RADIUS, 0, Math.PI * 2);
-  ctx.strokeStyle = colour;
-  ctx.lineWidth = 2.6;
-  ctx.setLineDash([5, 5]);
+  ctx.fillStyle = '#dfe9f2';
+  ctx.fill();
+  ctx.restore();
+  const pulse = 2 + Math.sin(time * 6) * 1.4;
+  ctx.beginPath();
+  ctx.arc(flight.restX, flight.restY, STONE_RADIUS + 3 + pulse, 0, Math.PI * 2);
+  ctx.strokeStyle = outcomeColour;
+  ctx.lineWidth = 3.2;
+  ctx.setLineDash([6, 5]);
   ctx.stroke();
   ctx.setLineDash([]);
+  // Outcome tag riding beside the ghost.
+  ctx.font = `900 15px ${FONT}`;
+  const tagWidth = ctx.measureText(outcome).width + 22;
+  const tagX = Math.max(SHEET.centerX - SHEET.halfWidth + 4,
+    Math.min(SHEET.centerX + SHEET.halfWidth - tagWidth - 4, flight.restX - tagWidth / 2));
+  const tagY = Math.max(SHEET.top + 16, flight.restY - STONE_RADIUS - 20);
+  roundRect(ctx, tagX, tagY - 13, tagWidth, 26, 13);
+  ctx.fillStyle = outcomeColour;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(16,35,59,0.6)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  text(ctx, outcome, tagX + tagWidth / 2, tagY + 1, 15, '#ffffff', 'center', '900');
+}
+
+// Expanding target rings on the button while the player aims: the goal
+// literally pulses, no rulebook required.
+export function drawTargetPulse(ctx, time) {
+  for (let i = 0; i < 3; i++) {
+    const phase = ((time * 0.55 + i / 3) % 1);
+    ctx.beginPath();
+    ctx.arc(SHEET.centerX, SHEET.teeY, 14 + phase * 52, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(255,210,63,${(1 - phase) * 0.75})`;
+    ctx.lineWidth = 3.4 - phase * 2;
+    ctx.stroke();
+  }
+  const star = 7 + Math.sin(time * 5) * 1.6;
+  ctx.beginPath();
+  ctx.moveTo(SHEET.centerX, SHEET.teeY - star);
+  ctx.quadraticCurveTo(SHEET.centerX, SHEET.teeY, SHEET.centerX + star, SHEET.teeY);
+  ctx.quadraticCurveTo(SHEET.centerX, SHEET.teeY, SHEET.centerX, SHEET.teeY + star);
+  ctx.quadraticCurveTo(SHEET.centerX, SHEET.teeY, SHEET.centerX - star, SHEET.teeY);
+  ctx.quadraticCurveTo(SHEET.centerX, SHEET.teeY, SHEET.centerX, SHEET.teeY - star);
+  ctx.fillStyle = '#ffd23f';
+  ctx.fill();
+}
+
+// Numbered badges on the stones that are counting right now, with a
+// crown on shot rock. Scoring stops being a rule and becomes a picture.
+export function drawCountingBadges(ctx, counted, time) {
+  counted.forEach((stone, i) => {
+    const bob = Math.sin(time * 4 + i) * 1.6;
+    const bx = stone.x + STONE_RADIUS - 2;
+    const by = stone.y - STONE_RADIUS + 2 + bob;
+    ctx.beginPath();
+    ctx.arc(bx, by, 11, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffd23f';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    text(ctx, String(i + 1), bx, by + 1, 14, INK, 'center', '900');
+    if (i === 0) {
+      // Little crown over shot rock.
+      const cy = stone.y - STONE_RADIUS - 13 + bob;
+      ctx.beginPath();
+      ctx.moveTo(stone.x - 11, cy + 6);
+      ctx.lineTo(stone.x - 11, cy - 4);
+      ctx.lineTo(stone.x - 5, cy + 1);
+      ctx.lineTo(stone.x, cy - 8);
+      ctx.lineTo(stone.x + 5, cy + 1);
+      ctx.lineTo(stone.x + 11, cy - 4);
+      ctx.lineTo(stone.x + 11, cy + 6);
+      ctx.closePath();
+      ctx.fillStyle = '#ffd23f';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(16,35,59,0.7)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+  });
+}
+
+// The live score pill under the house: who is counting, by how much,
+// and what to do about it. Pops when the count changes.
+export function drawLiveScore(ctx, state) {
+  if (state.phase === 'title' || state.phase === 'matchOver') return;
+  const projected = state.projected;
+  if (!projected) return;
+  let label;
+  let colour;
+  if (projected.blank) {
+    label = 'HOUSE EMPTY — DRAW IN!';
+    colour = '#57b6a9';
+  } else if (projected.leader === 0) {
+    label = `YOU +${projected.points} COUNTING — GUARD IT!`;
+    colour = TEAMS[0].handle;
+  } else {
+    label = `RIVALS +${projected.points} — TAKE IT OUT!`;
+    colour = TEAMS[1].handle;
+  }
+  if (state.demo && !projected.blank) {
+    label = `${TEAMS[projected.leader].name} COUNTING +${projected.points}`;
+  }
+  const pop = 1 + Math.max(0, state.livePulse || 0) * 0.16;
+  ctx.save();
+  ctx.translate(SHEET.centerX, SHEET.teeY + SHEET.houseRadius + 30);
+  ctx.scale(pop, pop);
+  ctx.font = `900 19px ${FONT}`;
+  const width = ctx.measureText(label).width + 44;
+  ctx.shadowColor = 'rgba(0,0,0,0.4)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 4;
+  roundRect(ctx, -width / 2, -19, width, 38, 19);
+  ctx.fillStyle = colour;
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = 'rgba(16,35,59,0.65)';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  text(ctx, label, 0, 1, 19, projected.leader === 1 ? '#ffffff' : INK, 'center', '900');
+  ctx.restore();
 }
 
 // A little hammer badge drawn, not typed, so it reads at thumbnail size.
@@ -549,14 +704,24 @@ export function drawScoreboard(ctx, state) {
   text(ctx, 'BUTTON & BRUSH', 226, 62, 35, PAPER, 'center', '900');
   text(ctx, 'a four-end curling match', 226, 92, 16, MUTED, 'center', '600');
 
-  const endLabel = state.end > 4 ? 'EXTRA END' : `END ${state.end} OF 4`;
-  roundRect(ctx, 96, 112, 260, 46, 12);
+  const endLabel = state.end > 4
+    ? 'EXTRA END — WINNER TAKES IT'
+    : `END ${state.end} OF 4 · ${endDifficulty(state.end).label}`;
+  roundRect(ctx, 66, 112, 320, 46, 12);
   ctx.fillStyle = '#f2a81d';
   ctx.fill();
-  text(ctx, endLabel, 226, 136, 27, INK, 'center', '900');
+  text(ctx, endLabel, 226, 136, endLabel.length > 22 ? 21 : 25, INK, 'center', '900');
+  // End progress pips: how much match is left, at a glance.
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.arc(196 + i * 20, 168, 6, 0, Math.PI * 2);
+    ctx.fillStyle = i < state.end - 1 ? '#ffd23f'
+      : i === state.end - 1 ? '#ffffff' : 'rgba(255,255,255,0.25)';
+    ctx.fill();
+  }
 
   TEAMS.forEach((team, i) => {
-    const y = 196 + i * 118;
+    const y = 220 + i * 118;
     const active = state.currentTeam === i && state.phase !== 'endSummary' && state.phase !== 'matchOver';
     roundRect(ctx, 48, y - 44, 356, 100, 14);
     ctx.fillStyle = active ? 'rgba(255,210,63,0.16)' : 'rgba(255,255,255,0.05)';
@@ -629,9 +794,18 @@ export function drawScoreboard(ctx, state) {
     text(ctx, label, x + 26, 449, 17, PAPER, 'center', '800');
   });
 
-  text(ctx, state.demo ? 'DEMO END — AI vs AI' : `RIVALS: ${state.difficulty.toUpperCase()}`,
-    52, 502, 16, '#7fd1c0', 'left', '800');
-  wrapText(ctx, state.message, 52, 534, 350, 24, 19, PAPER);
+  // Who is winning the match, in words, plus any hot streak.
+  const diff = state.scores[0] - state.scores[1];
+  const leadLabel = state.phase === 'title' ? 'FIRST LEAD TAKES THE CROWD'
+    : diff === 0 ? 'MATCH LEVEL — NEXT POINT IS HUGE'
+      : diff > 0 ? `YOU LEAD BY ${diff}` : `RIVALS LEAD BY ${-diff}`;
+  text(ctx, leadLabel, 52, 482, 17, diff > 0 ? '#ffd23f' : diff < 0 ? '#c4a8ff' : PAPER, 'left', '900');
+  if (state.streak >= 2 && !state.demo) {
+    text(ctx, `🔥 ON FIRE x${state.streak}`, 376, 482, 17, '#ff9a3d', 'right', '900');
+  }
+  text(ctx, state.demo ? 'DEMO END — AI vs AI' : `RIVALS: ${state.difficulty.toUpperCase()} · ${endDifficulty(state.end).label}`,
+    52, 510, 15, '#7fd1c0', 'left', '800');
+  wrapText(ctx, state.message, 52, 538, 350, 23, 18, PAPER);
 }
 
 export function drawShotPanel(ctx, state) {
@@ -640,12 +814,21 @@ export function drawShotPanel(ctx, state) {
   text(ctx, 'THE SHOT', 1054, 60, 24, MUTED, 'center', '900');
   text(ctx, state.phase === 'sliding' ? `${thrower.name} — SLIDING` : `${thrower.name} TO THROW`,
     1054, 96, 27, thrower.handle, 'center', '900');
-  wrapText(ctx, state.shotLabel, 1054, 130, 350, 24, 19, PAPER, 'center');
+  wrapText(ctx, state.shotLabel, 1054, 128, 350, 24, 19, PAPER, 'center');
+  // Live count, repeated big beside the meter for anyone watching the
+  // right-hand panel instead of the house.
+  if (state.projected && state.phase !== 'title') {
+    const p = state.projected;
+    const countLabel = p.blank ? 'COUNTING: NOBODY YET'
+      : `COUNTING: ${TEAMS[p.leader].name} +${p.points}`;
+    text(ctx, countLabel, 1054, 168, 20,
+      p.blank ? MUTED : TEAMS[p.leader].handle, 'center', '900');
+  }
 
   // Weight meter with labelled zones
   const meterX = 1010;
-  const meterTop = 200;
-  const meterHeight = 230;
+  const meterTop = 224;
+  const meterHeight = 200;
   const meterWidth = 64;
   text(ctx, 'WEIGHT', meterX + meterWidth / 2, meterTop - 22, 17, MUTED, 'center', '900');
   let zoneBottom = meterTop + meterHeight;
@@ -659,6 +842,13 @@ export function drawShotPanel(ctx, state) {
     text(ctx, zone.label, meterX + meterWidth + 14, (zoneTop + zoneBottom) / 2, 17, PAPER, 'left', '800');
     zoneBottom = zoneTop;
   }
+  // Perfect-weight band glowing inside DRAW: release here, get the ding.
+  const perfectTop = meterTop + meterHeight * (1 - weightFractionForSpeed(PERFECT_WEIGHT.high));
+  const perfectBottom = meterTop + meterHeight * (1 - weightFractionForSpeed(PERFECT_WEIGHT.low));
+  const glow = 0.55 + Math.sin(state.time * 6) * 0.3;
+  ctx.fillStyle = `rgba(255,210,63,${glow})`;
+  ctx.fillRect(meterX - 3, perfectTop, meterWidth + 6, perfectBottom - perfectTop);
+  text(ctx, '★ PERFECT', meterX - 12, (perfectTop + perfectBottom) / 2, 15, '#ffd23f', 'right', '900');
   roundRect(ctx, meterX, meterTop, meterWidth, meterHeight, 10);
   ctx.strokeStyle = 'rgba(255,255,255,0.55)';
   ctx.lineWidth = 2;
@@ -669,11 +859,14 @@ export function drawShotPanel(ctx, state) {
   ctx.lineTo(meterX - 2, markerY - 9);
   ctx.lineTo(meterX - 2, markerY + 9);
   ctx.closePath();
-  ctx.fillStyle = '#ffd23f';
+  const inPerfect = isPerfectWeight(state.currentSpeed)
+    && state.phase === 'charging';
+  ctx.fillStyle = inPerfect ? '#ffffff' : '#ffd23f';
   ctx.fill();
-  ctx.fillRect(meterX, markerY - 2, meterWidth, 4);
-  text(ctx, weightZoneLabel(state.currentSpeed), meterX + meterWidth / 2,
-    meterTop + meterHeight + 26, 20, '#ffd23f', 'center', '900');
+  ctx.fillRect(meterX, markerY - (inPerfect ? 3.5 : 2), meterWidth, inPerfect ? 7 : 4);
+  text(ctx, inPerfect ? '★ PERFECT — RELEASE!' : weightZoneLabel(state.currentSpeed),
+    meterX + meterWidth / 2, meterTop + meterHeight + 26,
+    inPerfect ? 21 : 20, inPerfect ? '#ffd23f' : '#ffd23f', 'center', '900');
 
   // Curl direction
   const curlY = 500;
@@ -697,8 +890,8 @@ export function drawShotPanel(ctx, state) {
 export function drawControlsStrip(ctx, state) {
   panel(ctx, 24, 600, 404, 96);
   const lines = state.phase === 'sliding'
-    ? ['Hold mouse or S and brush ahead', 'of the stone to sweep it farther', 'and straighten its line.']
-    : ['Mouse aims · hold mouse or Space', 'to set weight, release to throw.', 'A/D curl · H help · P pause · M mute'];
+    ? ['Hold anywhere (or S) to sweep:', 'the stone runs farther and', 'its line straightens. Brush hard!']
+    : ['Aim · hold to charge · release', 'in the ★ PERFECT band to throw.', 'A/D curl · H help · P pause · M mute'];
   lines.forEach((line, i) => text(ctx, line, 48, 628 + i * 26, 17, PAPER, 'left', '600'));
   panel(ctx, 852, 600, 404, 96);
   text(ctx, 'Last stone wins ends.', 876, 628, 18, '#ffd23f', 'left', '800');
